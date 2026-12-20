@@ -8,7 +8,6 @@
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <linux/version.h>
 #include <linux/wait.h>
 
 #define DEVICE_NAME "sbpipe"
@@ -26,7 +25,7 @@ MODULE_PARM_DESC(trace, "Log open, release and successful I/O (0 or 1)");
 struct sbpipe_device {
 	struct cdev cdev;
 	dev_t devt;
-	struct mutex lock;
+	struct mutex lock;	/* Bảo vệ dữ liệu FIFO, head, count và writers. */
 	wait_queue_head_t readable, writable;
 	char *buffer;
 	size_t head;	/* Byte cũ nhất; đuôi = (head + count) % capacity */
@@ -42,8 +41,13 @@ static int sbpipe_open(struct inode *inode, struct file *filp)
 {
 	struct sbpipe_device *dev = container_of(inode->i_cdev,
 						struct sbpipe_device, cdev);
-	int ret = stream_open(inode, filp);
+	int ret;
 
+	/* Không mở minor đầu khi minor sau còn đang khởi tạo. */
+	if (module_is_coming(THIS_MODULE))
+		return -ENODEV;
+
+	ret = stream_open(inode, filp);
 	if (ret)
 		return ret;
 	filp->private_data = dev;
@@ -65,7 +69,7 @@ static int sbpipe_release(struct inode *inode, struct file *filp)
 		mutex_lock(&dev->lock);
 		WRITE_ONCE(dev->writers, dev->writers - 1);
 		mutex_unlock(&dev->lock);
-		/* Reader đang chờ cũng cần thức dậy để nhận EOF. */
+		/* Đánh thức bên đọc để kiểm tra EOF khi đóng bên ghi. */
 		wake_up_interruptible(&dev->readable);
 	}
 	if (trace)
@@ -82,6 +86,7 @@ static ssize_t sbpipe_read(struct file *filp, char __user *buf,
 
 	if (!len)
 		return 0;
+
 	for (;;) {
 		if (mutex_lock_interruptible(&dev->lock))
 			return -ERESTARTSYS;
@@ -94,9 +99,10 @@ static ssize_t sbpipe_read(struct file *filp, char __user *buf,
 		mutex_unlock(&dev->lock);
 		if (filp->f_flags & O_NONBLOCK)
 			return -EAGAIN;
-		/* Chỉ là gợi ý thức dậy; kiểm tra lại dưới lock ở vòng kế. */
+		/* Kiểm tra lại dưới khóa vì luồng khác có thể đã đọc hết. */
 		ret = wait_event_interruptible(dev->readable,
-				READ_ONCE(dev->count) || !READ_ONCE(dev->writers));
+					       READ_ONCE(dev->count) ||
+					       !READ_ONCE(dev->writers));
 		if (ret)
 			return ret;
 	}
@@ -122,12 +128,14 @@ static ssize_t sbpipe_write(struct file *filp, const char __user *buf,
 			    size_t len, loff_t *ppos)
 {
 	struct sbpipe_device *dev = filp->private_data;
+	/* Ghi ngắn cần đủ chỗ cho cả khối, ghi dài chỉ cần một ô. */
 	size_t need = len <= ATOMIC_BYTES ? len : 1;
 	size_t tail, first;
 	int ret;
 
 	if (!len)
 		return 0;
+
 	for (;;) {
 		if (mutex_lock_interruptible(&dev->lock))
 			return -ERESTARTSYS;
@@ -137,7 +145,7 @@ static ssize_t sbpipe_write(struct file *filp, const char __user *buf,
 		if (filp->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 		ret = wait_event_interruptible(dev->writable,
-				capacity - READ_ONCE(dev->count) >= need);
+					       capacity - READ_ONCE(dev->count) >= need);
 		if (ret)
 			return ret;
 	}
@@ -145,8 +153,10 @@ static ssize_t sbpipe_write(struct file *filp, const char __user *buf,
 	len = min(len, capacity - dev->count);
 	tail = (dev->head + dev->count) % capacity;
 	first = min(len, capacity - tail);
-	/* Chỉ ghi vào vùng trống. Chưa tăng count thì không byte mới nào
-	 * thuộc FIFO, kể cả khi lần copy thứ hai bị lỗi.
+
+	/*
+	 * Chỉ ghi vào vùng trống. Nếu sao chép đoạn sau bị lỗi, count
+	 * không tăng nên bên đọc không thấy cả phần đã chép trước đó.
 	 */
 	if (copy_from_user(dev->buffer + tail, buf, first) ||
 	    (len > first && copy_from_user(dev->buffer, buf + first, len - first))) {
@@ -167,6 +177,7 @@ static __poll_t sbpipe_poll(struct file *filp, poll_table *wait)
 	struct sbpipe_device *dev = filp->private_data;
 	__poll_t mask = 0;
 
+	/* Đăng ký trước khi kiểm tra để không bỏ lỡ lần đánh thức. */
 	poll_wait(filp, &dev->readable, wait);
 	poll_wait(filp, &dev->writable, wait);
 	mutex_lock(&dev->lock);
@@ -209,11 +220,7 @@ static int __init sbpipe_init(void)
 	ret = alloc_chrdev_region(&base_devt, 0, NUM_DEVICES, DEVICE_NAME);
 	if (ret)
 		return ret;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 	sbclass = class_create(DEVICE_NAME);
-#else
-	sbclass = class_create(THIS_MODULE, DEVICE_NAME);
-#endif
 	if (IS_ERR(sbclass)) {
 		unregister_chrdev_region(base_devt, NUM_DEVICES);
 		return PTR_ERR(sbclass);
@@ -263,4 +270,5 @@ module_exit(sbpipe_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("LDD Teaching Laboratory");
+MODULE_AUTHOR("Nguyễn Văn Hà");
 MODULE_DESCRIPTION("Two independent blocking FIFO character devices");
