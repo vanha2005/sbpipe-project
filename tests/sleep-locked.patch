@@ -1,0 +1,20 @@
+--- sbpipe.c
++++ sbpipe.c
+@@ -91,12 +91,15 @@
+ 			mutex_unlock(&dev->lock);
+ 			return 0;
+ 		}
+-		mutex_unlock(&dev->lock);
+-		if (filp->f_flags & O_NONBLOCK)
++		if (filp->f_flags & O_NONBLOCK) {
++			mutex_unlock(&dev->lock);
+ 			return -EAGAIN;
++		}
++		/* BUG for T05: wait while holding the writer's mutex. */
+ 		/* Chỉ là gợi ý thức dậy; kiểm tra lại dưới lock ở vòng kế. */
+ 		ret = wait_event_interruptible(dev->readable,
+ 				READ_ONCE(dev->count) || !READ_ONCE(dev->writers));
++		mutex_unlock(&dev->lock);
+ 		if (ret)
+ 			return ret;
+ 	}

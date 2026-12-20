@@ -15,3 +15,9 @@ modules.order
 # Temporary files
 *~
 *.swp
+
+# Test binaries, generated faulty module and local runs
+/tests/functional
+/tests/stress
+/tests/mutant/
+/logs/
