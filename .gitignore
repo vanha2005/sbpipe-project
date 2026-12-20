@@ -21,3 +21,4 @@ modules.order
 /tests/stress
 /tests/mutant/
 /logs/
+/report/

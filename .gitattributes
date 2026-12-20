@@ -1,3 +1,1 @@
 tests/*.patch whitespace=-space-before-tab
-report/*.log -text whitespace=-blank-at-eol
-report/*.pdf binary
