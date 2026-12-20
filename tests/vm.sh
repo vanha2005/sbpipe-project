@@ -1,13 +1,16 @@
 #!/bin/sh
-# Boot the Ubuntu x86-64 kernel with an isolated BusyBox initramfs.
+# Khởi động kernel Ubuntu x86-64 trong QEMU cách ly, không gắn đĩa máy chính.
 set -eu
 cd "$(dirname "$0")/.."
 kernel=${KERNEL:-/boot/vmlinuz-$(uname -r)}
 qemu=${QEMU:-qemu-system-x86_64}
 [ -r "$kernel" ] || { echo "Set KERNEL to a readable Ubuntu kernel image" >&2; exit 2; }
-root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+root=$tmp/root
 mkdir -p "$root"/bin "$root"/dev "$root"/proc "$root"/sys "$root"/tests/mutant logs/vm
+out=$(mktemp -d logs/vm/run.XXXXXX)
+echo "QEMU logs: $out"
 cp "$(command -v busybox)" "$root/bin/"
 ln -s busybox "$root/bin/sh"
 cp sbpipe.ko run-tests.sh "$root/"
@@ -32,18 +35,23 @@ cat /negative > /dev/ttyS1
 positive=$?
 cat /positive
 cat /positive > /dev/ttyS1
-cat logs/normal/dmesg.log > /dev/ttyS2
-echo "guest: mutant=$negative normal=$positive"
+cat logs/normal/run.*/dmesg.log > /dev/ttyS2
+echo "guest: mutant=$negative normal=$positive" | tee /dev/ttyS1
 sleep 1
 poweroff -f
 INIT
 chmod +x "$root/init"
-(cd "$root"; find . -print0 | cpio --null -o -H newc) > logs/vm/initramfs.cpio
+(cd "$root"; find . -print0 | cpio --null -o -H newc) > "$tmp/initramfs.cpio"
 timeout 360 "$qemu" -machine q35 -m 768 -smp 2 -cpu max -vga none -display none -nic none -no-reboot \
-    -kernel "$kernel" -initrd logs/vm/initramfs.cpio \
+    -kernel "$kernel" -initrd "$tmp/initramfs.cpio" \
     -append "console=ttyS0 quiet panic=1 noapic" \
-    -serial stdio -serial file:logs/vm/test.log -serial file:logs/vm/dmesg.log
-grep -q '^RESULT mode=--mutant exit=1$' logs/vm/test.log
-grep -q '^child killed by signal 14' logs/vm/test.log
-grep -q '^RESULT mode=normal exit=0$' logs/vm/test.log
-grep -q 'sbpipe: unregistered' logs/vm/dmesg.log
+    -serial stdio -serial "file:$out/test.log" -serial "file:$out/dmesg.log"
+
+# Đối chiếu mã thoát thực với log; không coi lỗi T12 là lỗi T05 mong đợi.
+grep -qx 'guest: mutant=1 normal=0' "$out/test.log"
+grep -qx 'RESULT mode=--mutant exit=1' "$out/test.log"
+grep -qx 'child killed by signal 14 (alarm=14)' "$out/test.log"
+grep -qx 'RESULT mode=normal exit=0' "$out/test.log"
+[ "$(grep -c '^PASS T12 ' "$out/test.log")" = 2 ]
+grep -q 'sbpipe: unregistered' "$out/dmesg.log"
+[ "$(grep -c 'sbpipe-test-.*-end$' "$out/dmesg.log")" = 2 ]

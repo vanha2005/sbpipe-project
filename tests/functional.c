@@ -97,7 +97,7 @@ static void nonblock(void)
 	puts("PASS T04 O_NONBLOCK, zero length, atomic 1..64, partial 65");
 }
 
-/* No sleep-based guess: see the child in interruptible sleep via procfs. */
+/* Xác nhận tiến trình con đang ngủ có thể ngắt, không đoán bằng độ trễ. */
 static void sleeping(pid_t pid)
 {
 	char path[64], line[512];
@@ -123,7 +123,8 @@ static void join_child(pid_t pid)
 	if (WIFSIGNALED(status)) {
 		fprintf(stderr, "child killed by signal %d (alarm=%d)\n",
 			WTERMSIG(status), SIGALRM);
-		fprintf(stderr, "FAIL child did not complete I/O before watchdog\n");
+		if (WTERMSIG(status) == SIGALRM)
+			fprintf(stderr, "FAIL child did not complete I/O before watchdog\n");
 		_exit(1);
 	}
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -241,7 +242,7 @@ static void signals(void)
 	puts("PASS T07 SIGUSR1 interrupts sleeping read and write (EINTR)");
 }
 
-/* First use of minor 1: position head at CAP-4 for two-segment copies. */
+/* Dùng minor 1 lần đầu để đặt head tại CAP-4, buộc sao chép qua biên. */
 static void faults(void)
 {
 	long page = sysconf(_SC_PAGESIZE);
@@ -284,7 +285,9 @@ static void poll_test(void)
 		pid_t pid = child();
 		if (!pid) {
 			struct pollfd p = { .fd = fd, .events = full ? POLLOUT : POLLIN };
-			CHECK(poll(&p, 1, 3000) == 1 && p.revents == p.events);
+			/* Hết hạn poll có thể kiểm tra lại mask dù không được đánh thức. */
+			alarm(3);
+			CHECK(poll(&p, 1, -1) == 1 && p.revents == p.events);
 			_exit(0);
 		}
 		sleeping(pid);

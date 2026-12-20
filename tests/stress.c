@@ -31,6 +31,7 @@ struct ledger {
 static struct ledger seen[THREADS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_barrier_t start;
+static double begin;	/* Luồng chính đặt mốc trước khi mở barrier. */
 
 static double now(void)
 {
@@ -60,7 +61,7 @@ static void *writer(void *arg)
 	return NULL;
 }
 
-/* Readers may finish out of order. Use one bit per (writer, seq). */
+/* Các luồng đọc có thể xử lý lệch thứ tự; dùng một bit cho mỗi (writer, seq). */
 static void record(const struct frame *f)
 {
 	CHECK(f->writer < THREADS && f->seq < (1ULL << 32));
@@ -96,8 +97,11 @@ static void *reader(void *arg)
 	for (;;) {
 		struct frame f;
 		ssize_t n = read(r->fd, &f, sizeof(f));
-		if (!n)
+		if (!n) {
+			/* Một reader thoát sớm có thể bị che bởi ba reader còn lại. */
+			CHECK(now() - begin >= SECONDS);
 			return NULL;
+		}
 		CHECK(n == sizeof(f));
 		record(&f);
 		r->total++;
@@ -121,7 +125,7 @@ int main(void)
 		CHECK(!pthread_create(&wt[i], NULL, writer, &w[i]));
 		CHECK(!pthread_create(&rt[i], NULL, reader, &r[i]));
 	}
-	double begin = now();
+	begin = now();
 	pthread_barrier_wait(&start);
 	for (int i = 0; i < THREADS; i++) {
 		CHECK(!pthread_join(wt[i], NULL));
@@ -138,7 +142,7 @@ int main(void)
 		       (unsigned long long)w[i].total, (unsigned long long)s->count,
 		       i, (unsigned long long)r[i].total);
 		CHECK(w[i].total && r[i].total);
-		/* Distinct nonnegative IDs, exactly N of them, all below N. */
+		/* Có đúng N số thứ tự khác nhau trong [0, N) thì không thiếu khung. */
 		CHECK(s->count == w[i].total && s->max_seq < w[i].total);
 		sent += w[i].total;
 		received += r[i].total;

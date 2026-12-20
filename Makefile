@@ -21,7 +21,7 @@ tests/%: tests/%.c tests/check.h
 mutant:
 	mkdir -p tests/mutant
 	cp sbpipe.c tests/mutant/
-	patch -d tests/mutant < tests/sleep-locked.patch
+	patch --batch --forward --fuzz=0 -d tests/mutant < tests/sleep-locked.patch
 	echo 'obj-m := sbpipe.o' > tests/mutant/Makefile
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/tests/mutant CC=$(KCC) modules
 
