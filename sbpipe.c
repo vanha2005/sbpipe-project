@@ -14,7 +14,7 @@
 #include <linux/errno.h>
 #include <linux/string.h>
 
-#define DEVICE_NAME "simplebuf"
+#define DEVICE_NAME "sbpipe"
 #define NUM_DEVICES 2
 #define BUFFER_SIZE 128
 
@@ -22,7 +22,7 @@ static int trace;
 module_param(trace, int, 0444);
 MODULE_PARM_DESC(trace, "log open, release, read and write: 0 = off, 1 = on");
 
-struct simplebuf_device {
+struct sbpipe_device {
     struct cdev cdev;
     dev_t devt;
     char buffer[BUFFER_SIZE];
@@ -30,32 +30,32 @@ struct simplebuf_device {
 };
 
 static dev_t base_devt;
-static struct simplebuf_device sbdevs[NUM_DEVICES];
+static struct sbpipe_device sbdevs[NUM_DEVICES];
 static struct class *sbclass;
 
-static int simplebuf_open(struct inode *inode, struct file *filp)
+static int sbpipe_open(struct inode *inode, struct file *filp)
 {
-    struct simplebuf_device *dev;
+    struct sbpipe_device *dev;
 
-    /* Lấy đúng struct simplebuf_device tương ứng với minor được mở */
-    dev = container_of(inode->i_cdev, struct simplebuf_device, cdev);
+    /* Lấy đúng struct sbpipe_device tương ứng với minor được mở */
+    dev = container_of(inode->i_cdev, struct sbpipe_device, cdev);
     filp->private_data = dev;
     if (trace)
-        pr_info("simplebuf: open, minor=%u\n", iminor(inode));
+        pr_info("sbpipe: open, minor=%u\n", iminor(inode));
     return 0;
 }
 
-static int simplebuf_release(struct inode *inode, struct file *filp)
+static int sbpipe_release(struct inode *inode, struct file *filp)
 {
     if (trace)
-        pr_info("simplebuf: release, minor=%u\n", iminor(inode));
+        pr_info("sbpipe: release, minor=%u\n", iminor(inode));
     return 0;
 }
 
-static ssize_t simplebuf_read(struct file *filp, char __user *buf,
+static ssize_t sbpipe_read(struct file *filp, char __user *buf,
                               size_t count, loff_t *ppos)
 {
-    struct simplebuf_device *dev = filp->private_data;
+    struct sbpipe_device *dev = filp->private_data;
     size_t available, not_copied, copied;
 
     if (count == 0)
@@ -78,15 +78,15 @@ static ssize_t simplebuf_read(struct file *filp, char __user *buf,
 
     *ppos += copied;
     if (trace)
-        pr_info("simplebuf: read, minor=%u, bytes=%zu\n",
+        pr_info("sbpipe: read, minor=%u, bytes=%zu\n",
                 MINOR(dev->devt), copied);
     return copied;
 }
 
-static ssize_t simplebuf_write(struct file *filp, const char __user *buf,
+static ssize_t sbpipe_write(struct file *filp, const char __user *buf,
                                size_t count, loff_t *ppos)
 {
-    struct simplebuf_device *dev = filp->private_data;
+    struct sbpipe_device *dev = filp->private_data;
     char tmp[BUFFER_SIZE];
     size_t available, not_copied, copied;
 
@@ -115,14 +115,14 @@ static ssize_t simplebuf_write(struct file *filp, const char __user *buf,
         dev->data_size = (size_t)*ppos;
 
     if (trace)
-        pr_info("simplebuf: write, minor=%u, bytes=%zu\n",
+        pr_info("sbpipe: write, minor=%u, bytes=%zu\n",
                 MINOR(dev->devt), copied);
     return copied;
 }
 
-static loff_t simplebuf_llseek(struct file *filp, loff_t offset, int whence)
+static loff_t sbpipe_llseek(struct file *filp, loff_t offset, int whence)
 {
-    struct simplebuf_device *dev = filp->private_data;
+    struct sbpipe_device *dev = filp->private_data;
     loff_t base, new_pos;
 
     switch (whence) {
@@ -147,22 +147,22 @@ static loff_t simplebuf_llseek(struct file *filp, loff_t offset, int whence)
     return new_pos;
 }
 
-static const struct file_operations simplebuf_fops = {
+static const struct file_operations sbpipe_fops = {
     .owner   = THIS_MODULE,
-    .open    = simplebuf_open,
-    .release = simplebuf_release,
-    .read    = simplebuf_read,
-    .write   = simplebuf_write,
-    .llseek  = simplebuf_llseek,
+    .open    = sbpipe_open,
+    .release = sbpipe_release,
+    .read    = sbpipe_read,
+    .write   = sbpipe_write,
+    .llseek  = sbpipe_llseek,
 };
 
-static int __init simplebuf_init(void)
+static int __init sbpipe_init(void)
 {
     struct device *dev;
     int ret, i;
 
     if (trace != 0 && trace != 1) {
-        pr_err("simplebuf: trace must be 0 or 1\n");
+        pr_err("sbpipe: trace must be 0 or 1\n");
         return -EINVAL;
     }
 
@@ -187,7 +187,7 @@ static int __init simplebuf_init(void)
         sbdevs[i].devt = MKDEV(MAJOR(base_devt), MINOR(base_devt) + i);
         sbdevs[i].data_size = 0;
 
-        cdev_init(&sbdevs[i].cdev, &simplebuf_fops);
+        cdev_init(&sbdevs[i].cdev, &sbpipe_fops);
         sbdevs[i].cdev.owner = THIS_MODULE;
 
         ret = cdev_add(&sbdevs[i].cdev, sbdevs[i].devt, 1);
@@ -195,7 +195,7 @@ static int __init simplebuf_init(void)
             goto err_loop;
 
         dev = device_create(sbclass, NULL, sbdevs[i].devt, NULL,
-                            "simplebuf%d", i);
+                            "sbpipe%d", i);
         if (IS_ERR(dev)) {
             ret = PTR_ERR(dev);
             cdev_del(&sbdevs[i].cdev);
@@ -203,7 +203,7 @@ static int __init simplebuf_init(void)
         }
     }
 
-    pr_info("simplebuf: registered %d independent devices (major=%u, minor=%u..%u)\n",
+    pr_info("sbpipe: registered %d independent devices (major=%u, minor=%u..%u)\n",
             NUM_DEVICES, MAJOR(base_devt),
             MINOR(base_devt), MINOR(base_devt) + NUM_DEVICES - 1);
     return 0;
@@ -219,7 +219,7 @@ err_region:
     return ret;
 }
 
-static void __exit simplebuf_exit(void)
+static void __exit sbpipe_exit(void)
 {
     int i;
 
@@ -230,12 +230,12 @@ static void __exit simplebuf_exit(void)
 
     class_destroy(sbclass);
     unregister_chrdev_region(base_devt, NUM_DEVICES);
-    pr_info("simplebuf: unregistered %d independent devices\n", NUM_DEVICES);
+    pr_info("sbpipe: unregistered %d independent devices\n", NUM_DEVICES);
 }
 
-module_init(simplebuf_init);
-module_exit(simplebuf_exit);
+module_init(sbpipe_init);
+module_exit(sbpipe_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("LDD Teaching Laboratory");
-MODULE_DESCRIPTION("Modern simplebuf character driver (two independent devices)");
+MODULE_DESCRIPTION("Modern sbpipe character driver (two independent devices)");
