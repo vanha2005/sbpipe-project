@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Đánh dấu khoảng kiểm thử, không xóa nhật ký hệ thống.
 set -eu
 cd "$(dirname "$0")"
@@ -9,17 +9,14 @@ case "$mode" in
     *) echo "usage: $0 [--mutant]" >&2; exit 2 ;;
 esac
 [ "$(id -u)" = 0 ] || { echo "Run as root" >&2; exit 2; }
-[ "$(nproc)" -ge 2 ] || { echo "Need at least two CPUs" >&2; exit 2; }
-[ -f "$module" ] && [ -x tests/functional ] && [ -x tests/stress ] ||
-    { echo "Build the module and tests first" >&2; exit 2; }
-[ ! -e /sys/module/sbpipe ] && [ ! -e /dev/sbpipe0 ] && [ ! -e /dev/sbpipe1 ] ||
-    { echo "sbpipe already present; start with a clean VM" >&2; exit 2; }
-
-mkdir -p "logs/$mode"
-out=$(mktemp -d "logs/$mode/run.XXXXXX")
-echo "Logs: $out"
+log_dir="logs/${mode#--}"
+mkdir -p "$log_dir"
+out=$(mktemp -d "$log_dir/run.XXXXXX")
+# Ghi cả stdout và stderr nhưng giữ nguyên mã thoát của chương trình test.
+exec 3>&1 4>&2
+exec > >(tee "$out/test.log") 2>&1
+logger=$!
 marker="sbpipe-test-$$-${out##*/}"
-echo "<6>$marker-start" > /dev/kmsg
 loaded=0
 
 unload() {
@@ -49,8 +46,8 @@ finish() {
     set +e
     if [ "$loaded" = 1 ]; then unload || rc=2; fi
     # Không nhầm lỗi dọn dẹp hoặc mất log với lỗi T05 dự kiến (mã 1).
-    if echo "<6>$marker-end" > /dev/kmsg &&
-       dmesg -s 4194304 > "$out/dmesg.log" &&
+    echo "<6>$marker-end" > /dev/kmsg || rc=2
+    if dmesg --color=never > "$out/dmesg.log" &&
        sed -n "/$marker-start/,\$p" "$out/dmesg.log" > "$out/interval.log" &&
        grep -Fq "$marker-end" "$out/interval.log"; then
         grep -Ei '(^|[^[:alnum:]_])(oops|BUG|WARNING)([^[:alnum:]_]|$)' "$out/interval.log"
@@ -65,6 +62,12 @@ finish() {
         rc=2
     fi
     echo "RESULT mode=$mode exit=$rc"
+    # Đóng đầu ghi trước khi đợi tee ghi xong dòng cuối.
+    exec 1>&3 2>&4 3>&- 4>&-
+    wait "$logger" || { echo "Cannot save test.log" >&2; rc=2; }
+    if [ -n "${SUDO_UID:-}" ]; then
+        chown "$SUDO_UID" "$out"/*.log "$out" || rc=2
+    fi
     exit "$rc"
 }
 trap finish EXIT
@@ -81,13 +84,26 @@ load() {
     exit 1
 }
 
+echo "Logs: $out"
+echo "<6>$marker-start" > /dev/kmsg
+date --iso-8601=seconds
+grep '^PRETTY_NAME=' /etc/os-release
+echo "machine=$(cat /sys/class/dmi/id/product_name) virt=$(systemd-detect-virt)"
 echo "kernel=$(uname -r) arch=$(uname -m) CPUs=$(nproc) mode=$mode"
+grep '^MemTotal:' /proc/meminfo
+[ "$(nproc)" -ge 2 ] || { echo "Need at least two CPUs" >&2; exit 2; }
+[ -f "$module" ] && [ -x tests/functional ] && [ -x tests/stress ] ||
+    { echo "Build the module and tests first" >&2; exit 2; }
+[ ! -e /sys/module/sbpipe ] && [ ! -e /dev/sbpipe0 ] && [ ! -e /dev/sbpipe1 ] ||
+    { echo "sbpipe already present; unload it first" >&2; exit 2; }
+
 if [ "$mode" = --mutant ]; then
     load capacity=97
     tests/functional reader
     exit 0
 fi
-if insmod "$module" capacity=63 2>"$out/invalid.log"; then
+echo "RUN  T01 insmod with capacity=63 must fail"
+if insmod "$module" capacity=63; then
     loaded=1
     echo "FAIL accepted capacity=63"
     exit 1
@@ -95,7 +111,8 @@ fi
 load
 tests/functional default
 exec 9<>/dev/sbpipe0
-if rmmod sbpipe 2>"$out/busy.log"; then
+echo "RUN  T10 rmmod with an open file must fail"
+if rmmod sbpipe; then
     echo "FAIL removed module with open descriptor"
     exit 1
 fi

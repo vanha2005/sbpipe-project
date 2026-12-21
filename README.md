@@ -27,8 +27,7 @@ sbpipe-project/
 │   ├── check.h             Hàm và macro kiểm tra dùng chung
 │   ├── functional.c        Kiểm thử chức năng
 │   ├── stress.c            Kiểm thử đồng thời bằng pthreads
-│   ├── sleep-locked.patch  Bản vá tạo lỗi cho T05
-│   └── vm.sh               Chạy đối chứng trong QEMU x86-64
+│   └── sleep-locked.patch  Bản vá tạo lỗi cho T05
 ├── .gitattributes
 ├── .gitignore
 ├── Makefile
@@ -39,14 +38,23 @@ sbpipe-project/
 
 ## 4. Môi trường và yêu cầu
 
-Môi trường chính: Ubuntu Server x86-64 trên VirtualBox, Linux 7.0,
-ít nhất 2 CPU. Cần quyền root để nạp, gỡ module và đọc nhật ký kernel.
-Chạy các lệnh từ thư mục gốc của dự án.
+Nền tảng đã chọn: **Oracle VirtualBox**, Ubuntu Server 26.04.1 LTS
+x86-64, kernel `7.0.0-48-generic`, 2 CPU, RAM cấu hình 4 GB.
+Chạy các lệnh sau trong Terminal của máy ảo, tại thư mục gốc dự án.
 
 ```bash
+grep '^PRETTY_NAME=' /etc/os-release
 uname -rm
-nproc
 systemd-detect-virt
+nproc
+free -h
+```
+
+Kiểm tra `systemd-detect-virt` trả về `oracle` và `nproc` trả về 2.
+RAM Linux sử dụng được có thể thấp hơn dung lượng cấu hình trên VirtualBox.
+Nếu thiếu công cụ biên dịch hoặc headers của kernel đang chạy, cài bằng:
+
+```bash
 sudo apt update
 sudo apt install build-essential linux-headers-$(uname -r) kmod patch pahole
 ```
@@ -54,12 +62,14 @@ sudo apt install build-essential linux-headers-$(uname -r) kmod patch pahole
 ## 5. Biên dịch
 
 ```bash
+make clean
 make W=1
 modinfo ./sbpipe.ko
 ```
 
 [Makefile](Makefile) tạo `sbpipe.ko`, `tests/functional` và `tests/stress`.
-Nếu thiếu `vmlinux`, Kbuild có thể bỏ qua bước tạo BTF dù đã cài `pahole`.
+Kiểm tra `vermagic` khớp phiên bản kernel ở mục 4. Nếu thiếu `vmlinux`,
+Kbuild có thể bỏ qua bước tạo BTF dù đã cài `pahole`.
 
 ## 6. Nạp và gỡ module
 
@@ -73,11 +83,8 @@ sudo insmod ./sbpipe.ko capacity=4096 trace=0
 ls -l /dev/sbpipe0 /dev/sbpipe1
 ```
 
-Giữ module đã nạp để thử mục 7. Sau khi đóng hết file thiết bị, gỡ bằng:
-
-```bash
-sudo rmmod sbpipe
-```
+Giữ module để dùng thử ở mục 7. Chỉ gỡ bằng `sudo rmmod sbpipe`
+sau khi đã đóng hết các file thiết bị.
 
 ## 7. Sử dụng thiết bị
 
@@ -92,25 +99,28 @@ sudo cat /dev/sbpipe0
 Lần đầu in `hello`. Lần sau không in gì vì dữ liệu đã được lấy ra và
 `tee` đã đóng file. Nếu chạy `cat` trước khi có bên ghi, FIFO rỗng cũng trả EOF.
 
-## 8. Kiểm thử
-
-### Bản chuẩn trên Ubuntu VM
-
-Gỡ module nếu đã nạp thủ công. Không dùng hai thiết bị từ chương trình
-khác trong lúc chạy test. Tạo thư mục log bằng tài khoản hiện tại để sau đó
-có thể chạy QEMU không cần quyền root.
+Gỡ module trước khi chạy bộ kiểm thử:
 
 ```bash
-mkdir -p logs
-sudo ./run-tests.sh
-echo $?
+sudo rmmod sbpipe
 ```
 
+## 8. Kiểm thử
+
+### 8.1. Bản chuẩn
+
+Không nạp sẵn module và không dùng hai thiết bị từ chương trình khác.
 [Script chính](run-tests.sh) tự nạp và gỡ module theo từng cấu hình.
-Mã thoát `0` khi tất cả test đạt; khác `0` khi có lỗi hoặc thiếu điều kiện chạy.
-Mỗi lượt lưu nhật ký kernel riêng dưới `logs/normal/`. T12 kiểm tra từ
-lúc bắt đầu đến sau khi gỡ module, kể cả khi test khác thất bại.
-Thiếu mốc hoặc không đọc được nhật ký cũng là lỗi.
+
+```bash
+sudo ./run-tests.sh
+rc=$?
+echo "Mã thoát bản chuẩn: $rc"
+```
+
+Mã `0` nghĩa là T01–T12 đều đạt. Nếu khác `0`, kiểm tra nhật ký trước
+khi kết luận. T01 cố nạp với `capacity=63` và T10 cố gỡ khi còn file mở:
+hai lệnh này **phải bị từ chối**. Thông báo lỗi của chúng được giữ trong log.
 
 | Mã | Nội dung kiểm tra |
 | --- | --- |
@@ -127,45 +137,42 @@ Thiếu mốc hoặc không đọc được nhật ký cũng là lỗi.
 | T11 | 4 luồng ghi, 4 luồng đọc, ít nhất 60 giây; phát hiện mất, lặp và trộn khung 64 byte. |
 | T12 | Phát hiện `oops`, `BUG` hoặc `WARNING` trong `dmesg`. |
 
-<details>
-<summary>Kiểm thử bổ sung: tái hiện bản lỗi và bản chuẩn trong QEMU x86-64</summary>
+### 8.2. Đối chứng lỗi đồng thời
 
-Chỉ chạy module cố ý gây lỗi trong máy ảo cách ly. Lệnh `make mutant`
-áp dụng [bản vá](tests/sleep-locked.patch) lên bản sao trong
-`tests/mutant/`, không sửa [driver chuẩn](sbpipe.c).
-[Script QEMU](tests/vm.sh) dùng 2 vCPU, kernel Ubuntu x86-64 khớp với
-headers và initramfs BusyBox, không gắn đĩa hay mạng của máy chính.
+Chỉ thực hiện khi đã lưu công việc và gỡ bản chuẩn. Nên tạo snapshot của
+máy ảo VirtualBox trước khi thử module cố ý gây lỗi. Chạy hai lệnh sau
+riêng biệt; chỉ chạy lệnh thứ hai nếu biên dịch thành công.
 
 ```bash
-sudo apt install qemu-system-x86 busybox-static cpio
-make W=1
 make mutant W=1
-./tests/vm.sh
-echo $?
+sudo ./run-tests.sh --mutant
+rc=$?
+echo "Mã thoát bản lỗi: $rc"
 ```
 
-Nếu không đọc được ảnh kernel trong `/boot`, thay lệnh chạy QEMU bằng:
+`make mutant` áp dụng [bản vá](tests/sleep-locked.patch) lên bản sao trong
+`tests/mutant/`, không thay đổi [driver chuẩn](sbpipe.c). Chế độ
+`--mutant` chỉ chạy T05 và kiểm tra nhật ký T12. Bên đọc cố ý giữ mutex
+khi ngủ nên bên ghi không thể ghi dữ liệu để đánh thức nó.
 
-```bash
-tmp=$(mktemp -d)
-(cd "$tmp" && apt download "linux-image-$(uname -r)" && dpkg-deb -x linux-image-*.deb .)
-KERNEL="$tmp/boot/vmlinuz-$(uname -r)" ./tests/vm.sh
-echo $?
-```
+Chỉ xác nhận đã phát hiện đúng lỗi nếu T05 bị watchdog ngắt bằng
+`SIGALRM` sau 5 giây, T12 đạt và mã thoát là `1`. Mã `1` riêng lẻ không
+đủ làm bằng chứng. Mã `0` nghĩa là T05 không phát hiện lỗi.
 
-Trong QEMU, script chạy hai lượt:
+### 8.3. Lưu bằng chứng
 
-1. `./run-tests.sh --mutant` chỉ chạy tình huống T05 và kiểm tra log.
-   Bên đọc ngủ khi giữ mutex nên bên ghi không thể ghi. Sau 5 giây,
-   `SIGALRM` ngắt tiến trình con. Mã thoát mong đợi của lượt này là `1`.
-2. `./run-tests.sh` chạy T01–T12 trên bản chuẩn, mong đợi mã `0`.
+Mỗi lần chạy với `sudo` tạo thư mục mới dưới `logs/normal/` hoặc
+`logs/mutant/`. Xem đường dẫn ở dòng `Logs:` trên Terminal.
 
-Script QEMU trả `0` khi xác nhận đúng lỗi đối chứng, bản chuẩn đạt và
-thu được nhật ký. Xem `test.log` và `dmesg.log` trong thư mục mới dưới
-`logs/vm/`. Đây là kết quả của máy khách QEMU, không phải lần chạy
-trực tiếp trên VirtualBox.
+- `test.log`: toàn bộ đầu ra chuẩn và thông báo lỗi của lần chạy, gồm
+  thông tin máy, kết quả từng test đã chạy và mã thoát.
+- `dmesg.log`: toàn bộ đầu ra `dmesg` còn trong bộ đệm kernel tại thời
+  điểm kết thúc, không lọc và không xóa nhật ký hệ thống.
+- `interval.log`: phần log từ mốc bắt đầu dùng cho T12. Mất mốc đầu/cuối,
+  không đọc được log hoặc có oops, BUG, WARNING đều làm kiểm thử thất bại.
 
-</details>
+Giữ nguyên hai tệp đầu của từng lượt để làm phụ lục. Không ghép kết quả
+từ những lần chạy khác nhau.
 
 ## 9. Dọn dẹp
 
